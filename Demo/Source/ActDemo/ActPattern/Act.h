@@ -1,5 +1,7 @@
 // v0.4.0-alpha
 //
+// MIT License
+//
 // Copyright (c) 2025-present Manas Ravindra Makde
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -29,10 +31,6 @@
 
 
 
-// Macros
-#define UE_STATUS_SAFEGUARD(CURRENT_VALUE, CHECK_VALUE) if (CURRENT_VALUE != CHECK_VALUE) { return; }
-
-
 // Forward declarations
 class UTheater;
 
@@ -48,14 +46,18 @@ ENUM_CLASS_FLAGS(EActTickFlags)
 UENUM(BlueprintType)
 enum class EActStatus : uint8 {
     None,
+    Initializing,
     Prologuing,
     Entering,
     Ticking,
-    Exiting
+    Exiting,
+    Concluding,
+    Deinitializing
 };
 
 UENUM(BlueprintType)
 enum class EActOutcome : uint8 {
+    None,
     Interrupted,
     Failure,
     Pending,
@@ -78,6 +80,14 @@ struct FActArray {
 
     UPROPERTY(BlueprintReadWrite, Category = "Act")
     TArray<class UAct*> Acts;
+};
+
+USTRUCT(BlueprintType)
+struct FActBlockMap {
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadWrite, Category = "Act")
+    TMap<class UAct*, EActBlockType> Acts;
 };
 
 
@@ -104,10 +114,13 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnBlockChangedBP, UAct*, Act, UAc
 DECLARE_MULTICAST_DELEGATE_FourParams(FOnBlockChanged, UAct* /* Act */, UAct* /* BlockingAct */, EActBlockType /* BlockType */, bool /* bDidBlock */);
 
 UDELEGATE()
-DECLARE_DYNAMIC_DELEGATE_RetVal_OneParam(TArray<UAct*>, FPrologueBP, UAct*, Act);
+DECLARE_DYNAMIC_DELEGATE_RetVal_OneParam(TArray<FActArray>, FPrologueBP, UAct*, Act);
 
 UDELEGATE()
-DECLARE_DYNAMIC_DELEGATE_RetVal_OneParam(bool, FPerformCondition, UAct*, Act);
+DECLARE_DYNAMIC_DELEGATE_RetVal_OneParam(FActBlockMap, FBlockBP, UAct*, Act);
+
+UDELEGATE()
+DECLARE_DYNAMIC_DELEGATE_RetVal_OneParam(bool, FPerformConditionBP, UAct*, Act);
 
 
 
@@ -204,22 +217,26 @@ class ACTDEMO_API UAct : public UObject {
 
     // Public Properties
     UPROPERTY(BlueprintReadWrite, Category = "Act")
+    FPerformConditionBP ConditionBP;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Act")
     FPrologueBP PrologueBP;
 
     UPROPERTY(BlueprintReadWrite, Category = "Act")
-    TArray<FPerformCondition> PerformConditionsBP;
+    FBlockBP BlockBP;
 
-    TFunction<TArray<UAct*>(UAct*)> Prologue = [](UAct* /*Act*/) -> TArray<UAct*> { return TArray<UAct*>(); };
-    TArray<TFunction<bool(UAct*)>> PerformConditions = {};
+    TFunction<bool(UAct*)> Condition = nullptr;
+    TFunction<TArray<TArray<UAct*>>(UAct*)> Prologue = nullptr;
+    TFunction<TMap<UAct*, EActBlockType>(UAct*)> Block = nullptr;
 
     UPROPERTY(BlueprintReadWrite, Category = "Act")
-    bool bIsVerbose = false;  // Toggle for warning messages
+    bool bIsVerbose = false;
 
 
 
     // Public Methods
     UFUNCTION(BlueprintCallable, Category = "Act")
-    void Init(FString NewName = TEXT(""), class UTheater* NewTheater = nullptr, bool bIsInitiallyEnabled = true);
+    void Init(FString NewName = TEXT(""), class UTheater* NewTheater = nullptr);
 
     UFUNCTION(BlueprintCallable, Category = "Act")
     void Deinit();
@@ -228,40 +245,40 @@ class ACTDEMO_API UAct : public UObject {
     bool Perform();
 
     UFUNCTION(BlueprintCallable, Category = "Act")
-    void PerformDeferred(EActTickFlags TickFlag = EActTickFlags::Tick);
-
-    UFUNCTION(BlueprintCallable, Category = "Act")
     void Retry();
 
     UFUNCTION(BlueprintCallable, Category = "Act")
     void Abort();
 
     UFUNCTION(BlueprintCallable, Category = "Act")
-    void AddToBlock(TArray<UAct*> Acts, EActBlockType BlockType = EActBlockType::Persistent);
+    void PerformDeferred(EActTickFlags TickFlag = EActTickFlags::Tick);
 
     UFUNCTION(BlueprintCallable, Category = "Act")
-    void RemoveFromBlock(TArray<UAct*> Acts);
+    void RetryDeferred(EActTickFlags TickFlag = EActTickFlags::Tick);
 
     UFUNCTION(BlueprintCallable, Category = "Act")
-    void SetEnabled(bool bNewEnabled);
+    void AbortDeferred(EActTickFlags TickFlag = EActTickFlags::Tick);
+
+    UFUNCTION(BlueprintCallable, Category = "Act")
+    void CancelPerformDeferred();
+
+    UFUNCTION(BlueprintCallable, Category = "Act")
+    void CancelRetryDeferred();
+
+    UFUNCTION(BlueprintCallable, Category = "Act")
+    void CancelAbortDeferred();
+
+    UFUNCTION(BlueprintCallable, Category = "Act")
+    void SetEnabled(bool bNewIsEnabled);
 
     UFUNCTION(BlueprintPure, Category = "Act")
-    bool DidPerformInTick(EActTickFlags TickFlag = EActTickFlags::Tick) const;
-
-    UFUNCTION(BlueprintPure, Category = "Act")
-    bool HasInitialized() const;
-
-    UFUNCTION(BlueprintPure, Category = "Act")
-    bool IsInitializing() const;
-
-    UFUNCTION(BlueprintPure, Category = "Act")
-    bool IsRetrying() const;
+    bool IsPerforming() const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
     bool IsOngoing() const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
-    bool IsActive() const;
+    bool IsRetrying() const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
     bool IsEnabled() const;
@@ -270,25 +287,34 @@ class ACTDEMO_API UAct : public UObject {
     bool IsBlocked() const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
-    bool CanTick(EActTickFlags Type) const;
+    bool IsBlockedBy(UAct* ByAct) const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
-    class UTheater* GetTheater() const;
+    bool HasInitialized() const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
-    class AActor* GetOwner() const;
+    bool CanTick(EActTickFlags Type = EActTickFlags::Tick) const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
-    TSet<UAct*> GetBlockedByActs() const;
-
-    UFUNCTION(BlueprintPure, Category = "Act")
-    TMap<UAct*, EActBlockType> GetActsToBlock() const;
+    FString GetName() const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
     EActStatus GetStatus() const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
+    EActStatus GetPrevStatus() const;
+
+    UFUNCTION(BlueprintPure, Category = "Act")
     EActOutcome GetOutcome() const;
+
+    UFUNCTION(BlueprintPure, Category = "Act")
+    EActTickFlags GetTickFlags() const;
+
+    UFUNCTION(BlueprintPure, Category = "Act")
+    TSet<UAct*> GetBlockedByActsBP() const;
+
+    UFUNCTION(BlueprintPure, Category = "Act")
+    TMap<UAct*, EActBlockType> GetActsToBlockBP() const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
     int32 GetPerformCount() const;
@@ -297,15 +323,16 @@ class ACTDEMO_API UAct : public UObject {
     int32 GetTickCount() const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
-    float GetDelta() const;
+    int32 GetLifetimePerformCount() const;
 
     UFUNCTION(BlueprintPure, Category = "Act")
-    FString GetName() const;
+    int32 GetLifetimeTickCount() const;
 
-    UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Act")
-    static TArray<UAct*> SeqBP(TArray<FActArray> PArrays);
+    UFUNCTION(BlueprintPure, Category = "Act")
+    class UTheater* GetTheater() const;
 
-    static TArray<UAct*> Seq(TArray<TArray<UAct*>> PArrays);
+    const TSet<UAct*>& GetBlockedByActs() const;
+    const TMap<UAct*, EActBlockType>& GetActsToBlock() const;
 
 
 
@@ -357,7 +384,7 @@ class ACTDEMO_API UAct : public UObject {
     void UnblockOthers();
 
     UFUNCTION(BlueprintNativeEvent, Category = "Act")
-    void WriteLog(const FString& Message, const FString& OverrideName = "");
+    void WriteLog(const FString& Message);
 
 
 
@@ -373,7 +400,22 @@ class ACTDEMO_API UAct : public UObject {
     EActStatus PrevStatus = EActStatus::None;
 
     UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    EActOutcome Outcome = EActOutcome::Pending;
+    EActOutcome Outcome = EActOutcome::None;
+
+    UPROPERTY(Transient)
+    FString InitName = "";
+
+    UPROPERTY(Transient)
+    class UTheater* InitTheater = nullptr;
+
+    UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
+    bool bHasInitialized = false;
+
+    UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
+    bool bIsEnabled = true;
+
+    UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
+    bool bIsRetrying = false;
 
     UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
     TMap<UAct*, EActBlockType> ActsToBlock;
@@ -382,40 +424,22 @@ class ACTDEMO_API UAct : public UObject {
     TSet<UAct*> BlockedByActs;
 
     UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    TSet<UAct*> EpilogueActs;
+    TMap<UAct* /* HeadAct */, bool /* bDidComplete */> RequestedBy;
 
     UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    TSet<UAct*> PendingEpilogueActs;
+    TMap<UAct* /* HeadAct */, FActArray> PrologueGroups;
 
     UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    TSet<UAct*> ContinueEpilogueActs;
+    TMap<UAct* /* HeadAct */, FActArray> EpilogueGroups;  // Empty group means head itself
+
+    UPROPERTY(VisibleAnywhere, Transient, Category = "Act", meta = (AllowPrivateAccess = "true"))
+    TArray<UAct*> ContinueEpilogues;
 
     UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    TSet<UAct*> PrologueActs;
+    TMap<UAct*, EActOutcome> EpilogueOutcomes;
 
-    UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    TSet<UAct*> PendingPrologueActs;
-
-    UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    TSet<UAct*> CompletedPrologueActs;
-
-    UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    TSet<UAct*> ResultTopEpilogues;
-
-    UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    TSet<UAct*> VisitedTopEpilogues;
-
-    UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    bool bHasInitialized = false;
-
-    UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    bool bIsInitializing = false;
-
-    UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    bool bIsRetrying = false;
-
-    UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    bool bHasPrecomputedPrologues = false;
+    bool bHasModRequest = false;
+    bool bHasModPrologues = false;
 
     UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
     int32 PerformCount = 0;
@@ -424,29 +448,29 @@ class ACTDEMO_API UAct : public UObject {
     int32 TickCount = 0;
 
     UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    int32 TickReqCount = 0;
+    int32 LifetimePerformCount = 0;
 
     UPROPERTY(VisibleAnywhere, Category = "Act", meta = (AllowPrivateAccess = "true"))
-    int64 PerformedOnTick = -1;
+    int32 LifetimeTickCount = 0;
+
 
 
     // Private Methods
-    static void LinkPrologueArrays(const TArray<UAct*>& ArrayB, const TArray<UAct*>& ArrayA);
-    static TSet<UAct*> GetTopEpilogues(UAct* OfAct, TSet<UAct*>& Result, TSet<UAct*>& Visited);
-    static void PrecomputePrologueChain(UAct* OfAct);
-    static void FinishPrologues(UAct* OfAct, EActOutcome NewOutcome);
-    static void ContinueEpilogues(UAct* OfAct, TSet<UAct*>& PendingEpilogueActs, EActOutcome NewOutcome);
+    static bool BuildPrologueChain(UAct* OfAct);
     static void ClearPrologueChain(UAct* OfAct);
-    static UAct* GetFirst(const TSet<UAct*>& Data);
-	static bool DoesOverlap(const TSet<UAct*>& A, const TSet<UAct*>& B);
+    static bool AreProloguesCompleted(UAct* OfAct);
+    static void FinishPrologues(UAct* OfAct, bool bSelfOnly = false);
+    static void ShiftEpilogues(UAct* OfAct);
 
+    void SetStatus(EActStatus NewStatus);
     bool CanPerformImpl(bool bIsRetrying = false);
     bool PerformImpl(bool bIsRetrying = false);
     void PrologueImpl();
-    void CompletedPrologue(UAct* PAct, EActOutcome NewOutcome);
+    void PerformPrologues();
+    void ContinuePrologue(UAct* PAct, EActOutcome POutcome);
     void EnterImpl();
-    void HandleTickingImpl();
     void TickImpl();
     void ExitImpl();
+    void ConcludingImpl();
     void Redirect(EActStatus NewStatus, EActOutcome NewOutcome = EActOutcome::Pending);
 };

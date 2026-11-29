@@ -1,5 +1,7 @@
 // v0.4.0-alpha
 //
+// MIT License
+//
 // Copyright (c) 2025-present Manas Ravindra Makde
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -42,10 +44,6 @@ UDELEGATE()
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnTheaterActBP, UTheater*, Theater, UAct*, Act);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnTheaterAct, UTheater* /* Theater */, UAct* /* Act */);
 
-UDELEGATE()
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnTheaterBP, UTheater*, Theater);
-DECLARE_MULTICAST_DELEGATE_OneParam(FOnTheater, UTheater* /* Theater */);
-
 
 
 // Classes
@@ -68,98 +66,131 @@ class ACTDEMO_API UTheater : public UActorComponent {
     FOnTheaterEnableBP OnEnableChangedBP;
 
     UPROPERTY(BlueprintAssignable, Category = "Theater")
-    FOnTheaterActBP OnPerformStartBP;
-
-    UPROPERTY(BlueprintAssignable, Category = "Theater")
-    FOnTheaterActBP OnPerformEndBP;
-
-    UPROPERTY(BlueprintAssignable, Category = "Theater")
-    FOnTheaterBP OnAllPerformEndBP;
+    FOnTheaterActBP OnActStatusChangeBP;
 
     FOnTheaterEnable OnEnableChanged;
-    FOnTheaterAct OnPerformStart;
-    FOnTheaterAct OnPerformEnd;
-    FOnTheater OnAllPerformEnd;
+    FOnTheaterAct OnActStatusChange;
+
 
 
     // Public Methods
-    UFUNCTION(BlueprintPure, Category = "Theater")
-    bool IsEnabled() const;
+    UFUNCTION(BlueprintCallable, Category = "Theater")
+    void PerformAll();
 
     UFUNCTION(BlueprintCallable, Category = "Theater")
-    void SetEnabled(bool bNewEnabled);
+    void RetryAll();
 
     UFUNCTION(BlueprintCallable, Category = "Theater")
     void AbortAll();
 
-    UFUNCTION(BlueprintPure, Category = "Theater")
-    bool AreAnyOngoing() const;
+    UFUNCTION(BlueprintCallable, Category = "Theater")
+    void SetEnabled(bool bNewEnabled);
 
     UFUNCTION(BlueprintPure, Category = "Theater")
-    TSet<UAct*> GetAllActs() const;
+    bool HasAct(UAct* Act) const;
+
+    UFUNCTION(BlueprintPure, Category = "Theater")
+    bool IsEnabled() const;
+
+    UFUNCTION(BlueprintPure, Category = "Theater")
+    bool AreAnyPerforming() const;
+
+    UFUNCTION(BlueprintPure, Category = "Theater")
+    TSet<UAct*> GetAllPerformingActsBP() const;
+
+    UFUNCTION(BlueprintPure, Category = "Theater")
+    TSet<UAct*> GetAllActsBP() const;
+
+    const TSet<UAct*>& GetAllPerformingActs() const;
+    const TSet<UAct*>& GetAllActs() const;
+
 
 
    private:
+    // Private Enums
+    enum class EOperation : uint8 {
+        Perform,
+        Retry,
+        Abort
+    };
+
+
+
     // Private Properties
     UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
     TSet<UAct*> AllActs;
 
     UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
-    TSet<UAct*> OngoingActs;
+    TSet<UAct*> PerformingActs;
 
     UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
-    TMap<UAct*, bool> PendingModActs;
+    TArray<UAct*> PerformActs;
 
     UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
-    TMap<UAct*, EActTickFlags> StagedDeferActs;
+    TArray<UAct*> RetryActs;
 
     UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
-    TMap<UAct*, bool> StagedTickActs;
+    TArray<UAct*> AbortActs;
 
     UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
-    TMap<UAct*, EActTickFlags> ActsToDefer;
+    TMap<UAct*, EActTickFlags> PerformDeferActs;
 
     UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
-    TMap<UAct*, bool> ActsToTick;
+    TMap<UAct*, EActTickFlags> RetryDeferActs;
 
     UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
-    TArray<UAct*> DeferFilterList;
+    TMap<UAct*, EActTickFlags> AbortDeferActs;
 
     UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
-    TArray<UAct*> TickFilterList;
+    TSet<UAct*> TickActs;
 
     UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
-    bool bIsAbortingAll = false;
+    TArray<UAct*> PerformingDeferActs;
+
+    UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
+    TArray<UAct*> RetryingDeferActs;
+
+    UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
+    TArray<UAct*> AbortingDeferActs;
+
+    UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
+    TArray<UAct*> TickingActs;
 
     UPROPERTY(VisibleAnywhere, Category = "Theater", meta = (AllowPrivateAccess = "true"))
     bool bIsEnabled = true;
 
 
+
     // Private Staging Methods
     void AddAct(UAct* NewAct);
     void RemoveAct(UAct* OldAct);
-    void StageOngoing(UAct* Act);
-    void UnstageOngoing(UAct* Act);
-    void StageDeferred(UAct* Act, EActTickFlags Flag);
-    void UnstageDeferred(UAct* Act);
+    void ActStatusChange(UAct* Act);
+    void PerformDeferred(UAct* Act, EActTickFlags Flag);
+    void RetryDeferred(UAct* Act, EActTickFlags Flag);
+    void AbortDeferred(UAct* Act, EActTickFlags Flag);
+    void CancelPerformDeferred(UAct* Act);
+    void CancelRetryDeferred(UAct* Act);
+    void CancelAbortDeferred(UAct* Act);
+    void CancelAllPerformDeferred();
+    void CancelAllRetryDeferred();
+    void CancelAllAbortDeferred();
     void StageTick(UAct* Act);
     void UnstageTick(UAct* Act);
 
 
-    // Private Methods
-    static void TickActs(TMap<UAct*, bool>& StagedActs, TMap<UAct*, bool>& ActsToTickInOut, TArray<UAct*>& FilterList);
-    static void DeferActs(TMap<UAct*, EActTickFlags>& DeferredActs, TMap<UAct*, EActTickFlags>& ActsToDeferInOut, TArray<UAct*>& FilterList, EActTickFlags Flag);
 
-    template <typename ValueType>
-    static void MergeMap(TMap<UAct*, ValueType>& Dict, TMap<UAct*, ValueType>& Other, bool bOverwrite) {
-        for (auto& Pair : Other) {
-            if (bOverwrite || !Dict.Contains(Pair.Key)) {
-                Dict.Add(Pair.Key, Pair.Value);
-            }
-        }
-    }
+    // Private Static Methods
+    static void WriteLog(const FString& Message);
+    static void CopySetToList(const TSet<UAct*>& From, TArray<UAct*>& To);
+    static void CopyMapToList(const TMap<UAct*, EActTickFlags>& From, TArray<UAct*>& To);
+    static void TickStagedActs(TSet<UAct*>& Acts, TArray<UAct*>& TickingActsInOut, EActTickFlags Flag);
+    static void InvokeOnActs(TMap<UAct*, EActTickFlags>& Acts, TArray<UAct*>& InvokingActs, EOperation Operation, EActTickFlags Flag);
+
 
 
     // Private Override Methods
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+    virtual void Activate(bool bReset = false) override;
+    virtual void Deactivate() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 };

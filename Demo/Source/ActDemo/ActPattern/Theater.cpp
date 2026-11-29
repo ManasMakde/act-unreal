@@ -1,5 +1,7 @@
 // v0.4.0-alpha
 //
+// MIT License
+//
 // Copyright (c) 2025-present Manas Ravindra Makde
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -28,66 +30,118 @@
 // Constructors
 UTheater::UTheater() {
     PrimaryComponentTick.bCanEverTick = true;
+    bAutoActivate = true;
 }
 
 
 // Public Methods
-bool UTheater::IsEnabled() const {
-    return bIsEnabled;
+void UTheater::PerformAll() {
+
+    // Copy all acts
+    CopySetToList(AllActs, PerformActs);
+
+
+    // Perform all acts
+    while (PerformActs.Num() != 0) {
+        const int32 LastIndex = PerformActs.Num() - 1;
+        UAct* Act = PerformActs[LastIndex];
+        PerformActs.RemoveAt(LastIndex);
+        Act->Perform();
+    }
+
+
+    // Clear acts
+    PerformActs.Reset();
 }
-void UTheater::SetEnabled(bool bNewEnabled) {
+void UTheater::RetryAll() {
 
-    if (bNewEnabled == bIsEnabled) {
-        return;
+    // Copy all acts
+    CopySetToList(AllActs, RetryActs);
+
+
+    // Retry all acts
+    while (RetryActs.Num() != 0) {
+        const int32 LastIndex = RetryActs.Num() - 1;
+        UAct* Act = RetryActs[LastIndex];
+        RetryActs.RemoveAt(LastIndex);
+        Act->Retry();
     }
 
-    bIsEnabled = bNewEnabled;
 
-    if (!bIsEnabled) {
-        AbortAll();
-    }
-
-    OnEnableChangedBP.Broadcast(this, bIsEnabled);
-    OnEnableChanged.Broadcast(this, bIsEnabled);
+    // Clear acts
+    RetryActs.Reset();
 }
 void UTheater::AbortAll() {
 
-    // Return if already in between aborting all
-    if (bIsAbortingAll) {
-        return;
-    }
-
-
-    // Guard to avoid mutation
-    bIsAbortingAll = true;
+    // Copy all acts
+    CopySetToList(AllActs, AbortActs);
 
 
     // Abort all acts
-    for (UAct* Act : AllActs) {
+    while (AbortActs.Num() != 0) {
+        const int32 LastIndex = AbortActs.Num() - 1;
+        UAct* Act = AbortActs[LastIndex];
+        AbortActs.RemoveAt(LastIndex);
         Act->Abort();
     }
 
 
-    // Reset guard
-    bIsAbortingAll = false;
+    // Clear acts
+    AbortActs.Reset();
+}
+void UTheater::SetEnabled(bool bNewEnabled) {
 
-
-    // Apply pending adds & removes after loop
-    for (auto& Pair : PendingModActs) {
-        if (Pair.Value) {
-            AllActs.Add(Pair.Key);
-        }
-        else {
-            AllActs.Remove(Pair.Key);
-        }
+    // Return if reassigning same value
+    if (bNewEnabled == bIsEnabled) {
+        return;
     }
-    PendingModActs.Empty();
+
+
+    // Assign new value
+    const bool bOldIsEnabled = IsEnabled();
+    bIsEnabled = bNewEnabled;
+
+
+    // Return if final value not changed
+    const bool bNewIsEnabled = IsEnabled();
+    if (bOldIsEnabled == bNewIsEnabled) {
+        return;
+    }
+
+
+    // Abort all if disabled
+    if (!bNewIsEnabled) {
+        AbortAll();
+        CancelAllPerformDeferred();
+        CancelAllRetryDeferred();
+        CancelAllAbortDeferred();
+    }
+
+
+    // Broadcast
+    OnEnableChanged.Broadcast(this, bNewIsEnabled);
+    OnEnableChangedBP.Broadcast(this, bNewIsEnabled);
 }
-bool UTheater::AreAnyOngoing() const {
-    return OngoingActs.Num() != 0;
+bool UTheater::HasAct(UAct* Act) const {
+    return AllActs.Contains(Act);
 }
-TSet<UAct*> UTheater::GetAllActs() const {
+bool UTheater::IsEnabled() const {
+    return bIsEnabled && IsActive();
+}
+bool UTheater::AreAnyPerforming() const {
+    return PerformingActs.Num() != 0;
+}
+TSet<UAct*> UTheater::GetAllPerformingActsBP() const {
+    return TSet<UAct*>(PerformingActs);
+}
+TSet<UAct*> UTheater::GetAllActsBP() const {
     return TSet<UAct*>(AllActs);
+}
+const TSet<UAct*>& UTheater::GetAllPerformingActs() const {
+    return PerformingActs;
+}
+const TSet<UAct*>& UTheater::GetAllActs() const {
+    return AllActs;
 }
 
 
@@ -97,14 +151,6 @@ void UTheater::AddAct(UAct* NewAct) {
 
     // Return if null act
     if (NewAct == nullptr) {
-        UE_LOG(LogTemp, Warning, TEXT("[Theater] Failed to add act, null act provided!"));
-        return;
-    }
-
-
-    // Mark as pending if abort all is ongoing
-    if (bIsAbortingAll) {
-        PendingModActs.Add(NewAct, true);
         return;
     }
 
@@ -114,85 +160,103 @@ void UTheater::RemoveAct(UAct* OldAct) {
 
     // Return if null act
     if (OldAct == nullptr) {
-        UE_LOG(LogTemp, Warning, TEXT("[Theater] Failed to remove act, null act provided!"));
         return;
     }
 
 
-    // Mark as pending if abort all is ongoing
-    if (bIsAbortingAll) {
-        PendingModActs.Add(OldAct, false);
-        return;
-    }
-
-
-    // Unstage from everything
-    UnstageDeferred(OldAct);
+    // Unstage everything
     UnstageTick(OldAct);
-
+    CancelPerformDeferred(OldAct);
+    CancelRetryDeferred(OldAct);
+    CancelAbortDeferred(OldAct);
+    PerformingActs.Remove(OldAct);
+    PerformActs.Remove(OldAct);
+    RetryActs.Remove(OldAct);
+    AbortActs.Remove(OldAct);
     AllActs.Remove(OldAct);
 }
-void UTheater::StageOngoing(UAct* Act) {
+void UTheater::ActStatusChange(UAct* Act) {
 
-    // Return if invalid act or already ongoing
-    if (Act == nullptr || OngoingActs.Contains(Act)) {
+    if (Act->IsPerforming()) {
+        PerformingActs.Add(Act);
+    }
+    else {
+        PerformingActs.Remove(Act);
+    }
+
+    OnActStatusChange.Broadcast(this, Act);
+    OnActStatusChangeBP.Broadcast(this, Act);
+}
+void UTheater::PerformDeferred(UAct* Act, EActTickFlags Flag) {
+
+    // Return if invalid act or Invalid flag or Reassigning
+    if (Act == nullptr || Flag == EActTickFlags::None || (PerformDeferActs.Contains(Act) && PerformDeferActs[Act] == Flag)) {
         return;
     }
 
-
-    // Mark as ongoing act
-    OngoingActs.Add(Act);
-
-
-    // Broadcast act started
-    OnPerformStartBP.Broadcast(this, Act);
-    OnPerformStart.Broadcast(this, Act);
+    PerformDeferActs.Add(Act, Flag);
 }
-void UTheater::UnstageOngoing(UAct* Act) {
+void UTheater::RetryDeferred(UAct* Act, EActTickFlags Flag) {
 
-    // Return if act is null or was never staged ongoing
-    if (Act == nullptr || !OngoingActs.Contains(Act)) {
+    // Return if invalid act or Invalid flag or Reassigning
+    if (Act == nullptr || Flag == EActTickFlags::None || (RetryDeferActs.Contains(Act) && RetryDeferActs[Act] == Flag)) {
         return;
     }
 
-
-    // Remove as ongoing act
-    OngoingActs.Remove(Act);
-
-
-    // Broadcast act ended
-    OnPerformEndBP.Broadcast(this, Act);
-    OnPerformEnd.Broadcast(this, Act);
-
-
-    // Broadcast all ended if none ongoing
-    if (!AreAnyOngoing()) {
-        OnAllPerformEndBP.Broadcast(this);
-        OnAllPerformEnd.Broadcast(this);
-    }
+    RetryDeferActs.Add(Act, Flag);
 }
-void UTheater::StageDeferred(UAct* Act, EActTickFlags Flag) {
-    if (Act == nullptr || Flag == EActTickFlags::None) {
+void UTheater::AbortDeferred(UAct* Act, EActTickFlags Flag) {
+
+    // Return if invalid act or Invalid flag or Reassigning
+    if (Act == nullptr || Flag == EActTickFlags::None || (AbortDeferActs.Contains(Act) && AbortDeferActs[Act] == Flag)) {
         return;
     }
 
-    StagedDeferActs.Add(Act, StagedDeferActs.Contains(Act) ? (StagedDeferActs.FindChecked(Act) | Flag) : Flag);
+    AbortDeferActs.Add(Act, Flag);
 }
-void UTheater::UnstageDeferred(UAct* Act) {
+void UTheater::CancelPerformDeferred(UAct* Act) {
 
     if (Act == nullptr) {
         return;
     }
 
-    StagedDeferActs.Remove(Act);
+    PerformDeferActs.Remove(Act);
+}
+void UTheater::CancelRetryDeferred(UAct* Act) {
+
+    if (Act == nullptr) {
+        return;
+    }
+
+    RetryDeferActs.Remove(Act);
+}
+void UTheater::CancelAbortDeferred(UAct* Act) {
+
+    if (Act == nullptr) {
+        return;
+    }
+
+    AbortDeferActs.Remove(Act);
+}
+void UTheater::CancelAllPerformDeferred() {
+    PerformDeferActs.Empty();
+    PerformingDeferActs.Empty();
+}
+void UTheater::CancelAllRetryDeferred() {
+    RetryDeferActs.Empty();
+    RetryingDeferActs.Empty();
+}
+void UTheater::CancelAllAbortDeferred() {
+    AbortDeferActs.Empty();
+    AbortingDeferActs.Empty();
 }
 void UTheater::StageTick(UAct* Act) {
 
-    if (Act == nullptr) {
+    if (Act == nullptr || Act->GetStatus() != EActStatus::Ticking) {
         return;
     }
 
-    StagedTickActs.Add(Act, true);
+    TickActs.Add(Act);
 }
 void UTheater::UnstageTick(UAct* Act) {
 
@@ -200,84 +264,119 @@ void UTheater::UnstageTick(UAct* Act) {
         return;
     }
 
-
-    // Mark as pending removal if reference swapped else Remove
-    if (ActsToTick.Contains(Act)) {
-        StagedTickActs.Add(Act, false);
-    }
-    else if (StagedTickActs.Contains(Act)) {
-        StagedTickActs.Remove(Act);
-    }
+    TickActs.Remove(Act);
 }
 
 
 
-// Private Methods
-void UTheater::TickActs(TMap<UAct*, bool>& StagedActs, TMap<UAct*, bool>& ActsToTickInOut, TArray<UAct*>& FilterList) {
+// Private Static Methods
+void UTheater::WriteLog(const FString& Message) {
+    UE_LOG(LogTemp, Warning, TEXT("%s"), *Message);
+}
+void UTheater::CopySetToList(const TSet<UAct*>& From, TArray<UAct*>& To) {
 
-    // Return if no act to process
-    if (StagedActs.Num() == 0) {
-        return;
-    }
+    To.Reset();
 
-
-    // Reference swap to avoid mutation
-    Swap(StagedActs, ActsToTickInOut);
-
-
-    // Tick all acts
-    for (auto& Pair : ActsToTickInOut) {
-        Pair.Key->TickImpl();
-    }
-
-
-    // Merge back & clear
-    MergeMap(StagedActs, ActsToTickInOut, false);
-    ActsToTickInOut.Empty();
-
-
-    // Filter using reused list to avoid alloc
-    FilterList.Empty();
-    for (auto& Pair : StagedActs) {
-        if (!Pair.Value) {
-            FilterList.Add(Pair.Key);
-        }
-    }
-    for (UAct* Act : FilterList) {
-        StagedActs.Remove(Act);
+    for (UAct* Act : From) {
+        To.Add(Act);
     }
 }
-void UTheater::DeferActs(TMap<UAct*, EActTickFlags>& DeferredActs, TMap<UAct*, EActTickFlags>& ActsToDeferInOut, TArray<UAct*>& FilterList, EActTickFlags Flag) {
+void UTheater::CopyMapToList(const TMap<UAct*, EActTickFlags>& From, TArray<UAct*>& To) {
 
-    // Return if no acts to defer
-    if (DeferredActs.Num() == 0) {
+    To.Reset();
+
+    for (const auto& Pair : From) {
+        To.Add(Pair.Key);
+    }
+}
+void UTheater::TickStagedActs(TSet<UAct*>& Acts, TArray<UAct*>& TickingActsInOut, EActTickFlags Flag) {
+
+    // Copy all acts
+    CopySetToList(Acts, TickingActsInOut);
+
+
+    // Return if no acts to tick
+    if (TickingActsInOut.Num() == 0) {
         return;
     }
 
 
-    // Reference swap to avoid mutation
-    Swap(DeferredActs, ActsToDeferInOut);
+    // Iterate and invoke ticks
+    while (TickingActsInOut.Num() != 0) {
+
+        // Get act
+        const int32 LastIndex = TickingActsInOut.Num() - 1;
+        UAct* Act = TickingActsInOut[LastIndex];
+        TickingActsInOut.RemoveAt(LastIndex);
 
 
-    // Defer perform acts using reused list to avoid alloc
-    FilterList.Empty();
-    for (auto& Pair : ActsToDeferInOut) {
-        if (EnumHasAnyFlags(Pair.Value, Flag)) {
-            Pair.Key->Perform();
-            FilterList.Add(Pair.Key);
+        // Skip if no longer staged
+        if (!Acts.Contains(Act)) {
+            continue;
+        }
+
+
+        // Skip if cannot tick
+        if (!Act->CanTick(Flag)) {
+            continue;
+        }
+
+
+        // Invoke tick
+        if (EnumHasAnyFlags(Flag, EActTickFlags::Tick)) {
+            Act->TickImpl();
         }
     }
+}
+void UTheater::InvokeOnActs(TMap<UAct*, EActTickFlags>& Acts, TArray<UAct*>& InvokingActs, EOperation Operation, EActTickFlags Flag) {
+
+    // Copy all acts
+    CopyMapToList(Acts, InvokingActs);
 
 
-    // Filter out
-    for (UAct* Act : FilterList) {
-        ActsToDeferInOut.Remove(Act);
+    // Return if no acts to operate
+    if (InvokingActs.Num() == 0) {
+        return;
     }
 
 
-    // Merge back unperformed
-    MergeMap(DeferredActs, ActsToDeferInOut, false);
-    ActsToDeferInOut.Empty();
+    // Iterate and invoke operations
+    while (InvokingActs.Num() != 0) {
+
+        // Get act
+        const int32 LastIndex = InvokingActs.Num() - 1;
+        UAct* Act = InvokingActs[LastIndex];
+        InvokingActs.RemoveAt(LastIndex);
+
+
+        // Skip if no longer staged
+        const EActTickFlags* ActFlag = Acts.Find(Act);
+        if (ActFlag == nullptr) {
+            continue;
+        }
+
+
+        // Skip if not to invoke
+        if (!EnumHasAnyFlags(*ActFlag, Flag)) {
+            continue;
+        }
+
+
+        // Remove from acts
+        Acts.Remove(Act);  // Intentionally before invoke to avoid tick type re-defer being lost
+
+
+        // Invoke operation
+        if (Operation == EOperation::Perform) {
+            Act->Perform();
+        }
+        else if (Operation == EOperation::Retry) {
+            Act->Retry();
+        }
+        else if (Operation == EOperation::Abort) {
+            Act->Abort();
+        }
+    }
 }
 
 
@@ -286,6 +385,48 @@ void UTheater::DeferActs(TMap<UAct*, EActTickFlags>& DeferredActs, TMap<UAct*, E
 void UTheater::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-    TickActs(StagedTickActs, ActsToTick, TickFilterList);
-    DeferActs(StagedDeferActs, ActsToDefer, DeferFilterList, EActTickFlags::Tick);
+    TickStagedActs(TickActs, TickingActs, EActTickFlags::Tick);
+    InvokeOnActs(PerformDeferActs, PerformingDeferActs, EOperation::Perform, EActTickFlags::Tick);
+    InvokeOnActs(RetryDeferActs, RetryingDeferActs, EOperation::Retry, EActTickFlags::Tick);
+    InvokeOnActs(AbortDeferActs, AbortingDeferActs, EOperation::Abort, EActTickFlags::Tick);
+}
+void UTheater::Activate(bool bReset) {
+
+    const bool bWasActive = IsActive();
+
+    Super::Activate(bReset);
+
+    if (!bWasActive && IsActive() && bIsEnabled) {
+        OnEnableChanged.Broadcast(this, IsEnabled());
+        OnEnableChangedBP.Broadcast(this, IsEnabled());
+    }
+}
+void UTheater::Deactivate() {
+
+    const bool bWasActive = IsActive();
+
+    Super::Deactivate();
+
+    if (!bWasActive) {
+        return;
+    }
+
+    AbortAll();
+    CancelAllPerformDeferred();
+    CancelAllRetryDeferred();
+    CancelAllAbortDeferred();
+
+    if (bIsEnabled) {
+        OnEnableChanged.Broadcast(this, false);
+        OnEnableChangedBP.Broadcast(this, false);
+    }
+}
+void UTheater::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+
+    AbortAll();
+    CancelAllPerformDeferred();
+    CancelAllRetryDeferred();
+    CancelAllAbortDeferred();
+
+    Super::EndPlay(EndPlayReason);
 }
