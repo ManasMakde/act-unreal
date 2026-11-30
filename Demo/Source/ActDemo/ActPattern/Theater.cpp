@@ -430,3 +430,13 @@ void UTheater::EndPlay(const EEndPlayReason::Type EndPlayReason) {
 
     Super::EndPlay(EndPlayReason);
 }
+void UTheater::OnComponentDestroyed(bool bDestroyingHierarchy) {
+
+    // Abort and cancel everything on destroy
+    AbortAll();
+    CancelAllPerformDeferred();
+    CancelAllRetryDeferred();
+    CancelAllAbortDeferred();
+
+    Super::OnComponentDestroyed(bDestroyingHierarchy);
+}
