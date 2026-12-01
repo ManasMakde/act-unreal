@@ -12,6 +12,8 @@ For a complete explaination & implementation in other game engines visit the [ma
 ## 🛠️ Installation
 If you want to use the act pattern in your project install the desired version from the [releases page][Releases] & drop the files anywhere in your `Source/` folder.  
 
+Don't forget to change `ACTDEMO_API` in the *.h files to match your project name.
+
 > **Note**:  
 > If you just want to view the code, Look into these 4 files:  
 > 1. [`Act.h`](Demo/Source/ActDemo/ActPattern/Act.h)  
